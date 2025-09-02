@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>プレイリストトーナメント（試作・ページパース専用）</title>
+<style>
+body { font-family:"Segoe UI","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif; margin:0; background:linear-gradient(135deg,#a8edea,#fed6e3); color:#333; }
+header{text-align:center; padding:20px;} h1{font-size:22px;margin:0;font-weight:700;}
+main{padding:20px; max-width:1000px; margin:auto;}
+textarea{width:100%; min-height:120px; padding:12px; font-size:14px; border:1px solid #ccc; border-radius:10px;}
+button{cursor:pointer; padding:12px 18px; border-radius:10px; border:none; font-weight:700; font-size:15px; color:#fff;}
+button.primary{background:#ff99aa;} button.blue{background:#99ccff; color:#000;} button.red{background:#ff9999; color:#000;}
+button:hover{opacity:.9;}
+.card{background:rgba(255,255,255,.7); border-radius:14px; padding:16px; box-shadow:0 4px 12px rgba(0,0,0,.1); backdrop-filter:blur(4px);}
+.row{display:flex; flex-wrap:wrap; gap:20px;}
+.col{flex:1 1 400px; display:flex; flex-direction:column; gap:10px; align-items:center;}
+.frameWrap{width:100%; aspect-ratio:16/9; border-radius:12px; overflow:hidden; background:#000; display:flex; align-items:center; justify-content:center;}
+iframe,img.thumb{width:100%; height:100%; border:none; object-fit:cover;}
+img.thumb{position:absolute; top:0; left:0;}
+.vs{text-align:center; font-size:36px; font-weight:900; margin:16px 0; color:#555;}
+.link a{font-size:13px; color:#3366cc; text-decoration:underline;}
+.hidden{display:none;}
+.badge{display:inline-block; padding:4px 12px; border-radius:999px; background:rgba(0,0,0,.1); font-size:13px; margin-right:8px;}
+.title{font-weight:600; font-size:14px; text-align:center; min-height:2em;}
+.confirmGrid{display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:12px; max-height:70vh; overflow-y:auto; padding-right:8px;}
+.confirmItem{background:rgba(255,255,255,.8); border-radius:10px; padding:8px; text-align:center; box-shadow:0 2px 6px rgba(0,0,0,.1);}
+.confirmItem img{width:100%; border-radius:8px;} .confirmItem .cTitle{font-size:13px; margin-top:4px;}
+</style>
+</head>
+<body>
+<header><h1>🌸 プレイリストトーナメント 🌸</h1></header>
+<main>
+<section id="setup" class="card">
+  <p>YouTube再生リストURL または 動画URLを貼ってください（最大50本）。</p>
+  <textarea id="urls"></textarea><br>
+  <button id="shuffle" class="blue">シャッフル</button>
+  <button id="clear" class="blue">クリア</button>
+  <button id="start" class="primary">開始</button>
+</section>
+
+<section id="confirm" class="card hidden">
+  <h2>エントリー確認</h2>
+  <p>以下の動画がトーナメントに参加します:</p>
+  <div id="confirmList" class="confirmGrid"></div>
+  <button id="confirmStart" class="primary" style="margin-top:12px;">この内容でトーナメント開始</button>
+</section>
+
+<section id="play" class="card hidden">
+  <div><span class="badge" id="roundBadge"></span><span id="progressText"></span></div>
+  <div class="row" style="margin-top:10px;">
+    <div class="col" id="leftCol">
+      <div class="title" id="leftTitle"></div>
+      <div class="frameWrap"><iframe id="left"></iframe><img id="leftThumb" class="thumb"></div>
+      <div class="link"><a id="leftLink" href="#" target="_blank">YouTubeで見る</a></div>
+      <button id="chooseLeft" class="blue">← 左を選ぶ</button>
+    </div>
+    <div class="vs">VS</div>
+    <div class="col" id="rightCol">
+      <div class="title" id="rightTitle"></div>
+      <div class="frameWrap"><iframe id="right"></iframe><img id="rightThumb" class="thumb"></div>
+      <div class="link"><a id="rightLink" href="#" target="_blank">YouTubeで見る</a></div>
+      <button id="chooseRight" class="red">右を選ぶ →</button>
+    </div>
+  </div>
+</section>
+
+<section id="winner" class="card hidden" style="text-align:center;">
+  <h2>🏆 優勝動画</h2>
+  <div class="title" id="winnerTitle"></div>
+  <div class="frameWrap"><iframe id="winnerFrame"></iframe><img id="winnerThumb" class="thumb"></div>
+  <div class="link"><a id="winnerLink" href="#" target="_blank">YouTubeで見る</a></div>
+  <button onclick="location.reload()" class="primary" style="margin-top:12px;">最初からやり直す</button>
+</section>
+</main>
+
+<script>
+function parseId(url){
+  let m = url.match(/youtu\.be\/([A-Za-z0-9_-]{6,})/); if(m) return m[1];
+  m = url.match(/[?&]v=([A-Za-z0-9_-]{6,})/); if(m) return m[1];
+  m = url.match(/youtube\.com\/shorts\/([A-Za-z0-9_-]{6,})/); if(m) return m[1];
+  return null;
+}
+function parsePlaylistId(url){ let m = url.match(/[?&]list=([A-Za-z0-9_-]+)/); return m? m[1] : null; }
+function embedUrl(id){ return "https://www.youtube.com/embed/"+id; }
+function watchUrl(id){ return "https://youtu.be/"+id; }
+function thumbUrl(id){ return "https://img.youtube.com/vi/"+id+"/hqdefault.jpg"; }
+
+const titlesById = new Map();
+async function fetchTitle(id){
+  if(titlesById.has(id)) return titlesById.get(id);
+  try{
+    let res = await fetch("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v="+id+"&format=json");
+    let data = await res.json(); titlesById.set(id,data.title); return data.title;
+  }catch(e){ return "タイトル取得失敗"; }
+}
+
+function extractJSONAfter(marker, html){
+  let idx = html.indexOf(marker); if(idx==-1) return null;
+  let start = html.indexOf("{", idx); if(start==-1) return null;
+  let depth=0, inStr=false, esc=false;
+  for(let i=start;i<html.length;i++){
+    let ch=html[i];
+    if(inStr){ if(esc) esc=false; else if(ch=="\\") esc=true; else if(ch=='"') inStr=false; }
+    else{ if(ch=='"') inStr=true; else if(ch=="{") depth++; else if(ch=="}"){ depth--; if(depth==0) return html.slice(start,i+1);} }
+  }
+  return null;
+}
+
+function findPVLRs(root){
+  const list=[];
+  (function walk(node){
+    if(!node) return;
+    if(Array.isArray(node)){ for(const x of node) walk(x); return; }
+    if(typeof node==="object"){
+      if(node.playlistVideoListRenderer && node.playlistVideoListRenderer.contents){
+        list.push(node.playlistVideoListRenderer);
+      }
+      for(const k in node){ walk(node[k]); }
+    }
+  })(root);
+  return list;
+}
+
+function extractOrderedIdsFromPVLRs(pvlrs, limit){
+  const out=[]; const seen=new Set();
+  for(const pvlr of pvlrs){
+    const arr = pvlr.contents || [];
+    for(const c of arr){
+      if(c.playlistVideoRenderer && c.playlistVideoRenderer.videoId){
+        const vid = c.playlistVideoRenderer.videoId;
+        if(!seen.has(vid)){
+          seen.add(vid); out.push(vid);
+          const title = (c.playlistVideoRenderer.title?.runs?.map(r=>r.text).join("") ) || "";
+          if(title) titlesById.set(vid, title);
+          if(out.length>=limit) return out;
+        }
+      }
+    }
+    if(out.length>=limit) break;
+  }
+  return out;
+}
+
+async function fetchPlaylistFromPageOrdered(playlistId){
+  const url="https://www.youtube.com/playlist?list="+playlistId+"&hl=ja";
+  const proxy="https://api.allorigins.win/get?url="+encodeURIComponent(url);
+  const res=await fetch(proxy);
+  const data=await res.json();
+  const html=data.contents;
+  const jsonStr=extractJSONAfter("var ytInitialData =",html)||extractJSONAfter("\"ytInitialData\":",html);
+  if(!jsonStr) throw new Error("ytInitialData not found");
+  const initialData=JSON.parse(jsonStr);
+  const pvlrs = findPVLRs(initialData);
+  const ids = extractOrderedIdsFromPVLRs(pvlrs, 50);
+  if(ids.length===0) throw new Error("no videos parsed");
+  return ids;
+}
+
+let current=[], next=[], cursor=0, round=1, totalRounds=1;
+function calcTotalRounds(n){ let r=0; while(n>1){ n=Math.ceil(n/2); r++; } return r; }
+
+async function showMatch(){
+  if(current.length===1){
+    document.getElementById("play").classList.add("hidden");
+    document.getElementById("winner").classList.remove("hidden");
+    let id=current[0];
+    document.getElementById("winnerFrame").src=embedUrl(id);
+    document.getElementById("winnerThumb").src=thumbUrl(id);
+    document.getElementById("winnerLink").href=watchUrl(id);
+    document.getElementById("winnerTitle").textContent=await fetchTitle(id);
+    return;
+  }
+  if(cursor>=current.length){ current=next; next=[]; cursor=0; round++; }
+  if(current.length===1){ showMatch(); return; }
+  let l=current[cursor], r=current[cursor+1];
+  document.getElementById("roundBadge").textContent="ラウンド "+round+" / "+totalRounds;
+  document.getElementById("progressText").textContent="対戦 "+(cursor/2+1)+" / "+(current.length/2);
+  document.getElementById("left").src=embedUrl(l);
+  document.getElementById("leftThumb").src=thumbUrl(l);
+  document.getElementById("right").src=embedUrl(r);
+  document.getElementById("rightThumb").src=thumbUrl(r);
+  document.getElementById("leftLink").href=watchUrl(l);
+  document.getElementById("rightLink").href=watchUrl(r);
+  document.getElementById("leftTitle").textContent=await fetchTitle(l);
+  document.getElementById("rightTitle").textContent=await fetchTitle(r);
+}
+
+function choose(side){ let l=current[cursor], r=current[cursor+1]; next.push(side==="L"?l:r); cursor+=2; setTimeout(showMatch,400); }
+
+document.getElementById("start").onclick=async function(){
+  let lines=document.getElementById("urls").value.split(/\n/).filter(x=>x.trim());
+  let ids=[];
+  for(let line of lines){
+    let pid=parsePlaylistId(line);
+    if(pid){ let vids=await fetchPlaylistFromPageOrdered(pid); ids=ids.concat(vids); }
+    else{ let id=parseId(line); if(id) ids.push(id); }
+  }
+  ids=ids.slice(0,50);
+  if(ids.length<2){ alert("2本以上必要です"); return; }
+  current=ids; next=[]; cursor=0; round=1; totalRounds=calcTotalRounds(ids.length);
+  document.getElementById("setup").classList.add("hidden");
+  const listDiv=document.getElementById("confirmList"); listDiv.innerHTML="";
+  document.getElementById("confirm").classList.remove("hidden");
+  for(let id of ids){
+    let title=await fetchTitle(id);
+    let item=document.createElement("div"); item.className="confirmItem";
+    item.innerHTML="<img src='"+thumbUrl(id)+"'><div class='cTitle'>"+title+"</div>";
+    listDiv.appendChild(item);
+  }
+};
+document.getElementById("confirmStart").onclick=function(){ document.getElementById("confirm").classList.add("hidden"); document.getElementById("play").classList.remove("hidden"); showMatch(); };
+document.getElementById("shuffle").onclick=function(){ let lines=document.getElementById("urls").value.split(/\n/).filter(x=>x.trim()); for(let i=lines.length-1;i>0;i--){ let j=Math.floor(Math.random()*(i+1)); [lines[i],lines[j]]=[lines[j],lines[i]]; } document.getElementById("urls").value=lines.join("\n"); };
+document.getElementById("clear").onclick=function(){ document.getElementById("urls").value=""; };
+document.getElementById("chooseLeft").onclick=function(){ choose("L"); };
+document.getElementById("chooseRight").onclick=function(){ choose("R"); };
+</script>
+</body>
+</html>
